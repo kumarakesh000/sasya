@@ -4,8 +4,9 @@
 <title>Irrinova Soil Monitor</title>
 <!-- Irrinova Soil Monitor dashboard: reads the MQTT topic published by the
      LoRa receiver (over GSM) and shows it live. Open this file in Chrome/Edge.
-     Connects to the broker over secure WebSocket; history is kept in this
-     browser (localStorage) so it survives page reloads.                      -->
+     History and downloads come from the logger PC (SERVER below), which records
+     every packet. If it cannot be reached, the page still shows live MQTT data
+     and the history this browser kept (localStorage).                        -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.10.1/mqtt.min.js"></script>
 <script>window.mqtt||document.write('<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"><\/script>')</script>
 <style>
@@ -57,6 +58,7 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 <header>
  <h1>Irrinova Soil Monitor</h1><span class="sub" id="seen">connecting&hellip;</span>
  <div class="pills">
+  <span class="pill"><span class="dot" id="dSrv"></span>Server <b id="pSrv">connecting</b></span>
   <span class="pill"><span class="dot" id="dBroker"></span>Broker <b id="pBroker">&ndash;</b></span>
   <span class="pill"><span class="dot" id="dRx"></span>Receiver <b id="pRx">&ndash;</b></span>
   <span class="pill"><span class="dot" id="dNode"></span>Node <b id="pNode">&ndash;</b></span>
@@ -85,9 +87,15 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 
 <div class="panel">
  <div class="row"><span class="k">Recent packets</span>
-  <div class="right"><span class="sub" id="count"></span><button id="csv">Export CSV</button><button id="clear">Clear history</button></div></div>
+  <div class="right"><span class="sub" id="count"></span><button id="clear">Clear history</button></div></div>
  <div class="tbl"><table><thead><tr><th>Time</th><th>#</th><th>Soil cb</th><th>Soil &deg;C</th><th>Air &deg;C</th><th>RH %</th><th>hPa</th><th>Battery</th><th>W1</th><th>W2</th><th>RSSI</th></tr></thead>
  <tbody id="rows"></tbody></table></div>
+</div>
+
+<div class="panel">
+ <div class="row"><span class="k">Download data</span></div>
+ <div class="row"><label for="dFrom">From</label><input type="date" id="dFrom"><label for="dTo">To</label><input type="date" id="dTo">
+  <button id="csv" class="on">Download CSV</button><span class="sub" id="dlNote"></span></div>
 </div>
 
 <div class="panel">
@@ -106,6 +114,8 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 
 <script>
 const DEFAULTS={url:"wss://broker.hivemq.com:8884/mqtt",topic:"sasya/field-node-4583",user:"",pass:""};
+// Public read-only address of the logger PC (IrrinovaServer, through Tailscale Funnel)
+const SERVER="https://pinakin-controls.tail985890.ts.net";
 const HKEY="sasya_hist_v1",CKEY="sasya_cfg_v1",MAXH=20000;
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},
@@ -116,6 +126,7 @@ let hist=store.get(HKEY,[]);           // [{t:ms, d:{...}}]
 let last=hist.length?hist[hist.length-1]:null, metric=store.get("sasya_metric","SM");
 if(metric==="B")metric="Bp";   // battery chart is now shown in %
 let client=null, rxStatus="?";
+let srv=null;   // data from the logger PC: {hist,recent,total,first,step}; null = not reachable
 
 const METRICS=[{k:"SM",label:"Soil tension",unit:"cb",d:0},{k:"DS",label:"Soil temp",unit:"°C",d:2},
  {k:"T",label:"Air temp",unit:"°C",d:2},{k:"H",label:"Humidity",unit:"%",d:1},{k:"P",label:"Pressure",unit:"hPa",d:1},
@@ -163,13 +174,45 @@ function connect(){
   const text=payload.toString();
   if(topic.endsWith("/status")){rxStatus=text;render();return}
   let d;try{d=JSON.parse(text)}catch(e){return}
+  if(!d||typeof d!=="object")return;
+  // The broker is public: keep only numbers and short plain words
+  for(const k in d)if(k!=="raw"&&!isNum(d[k])&&!/^[A-Za-z][\w .>-]{0,15}$/.test(d[k]))d[k]=null;
   // A retained message on (re)connect is the last packet we may already have
-  if(last&&last.d.n===d.n&&last.d.raw===d.raw){render();return}
+  const hl=hist[hist.length-1];
+  if(hl&&hl.d.n===d.n&&hl.d.raw===d.raw){render();return}
   const rec={t:Date.now(),d,retained:!!packet.retain};
   hist.push(rec);if(hist.length>MAXH)hist.splice(0,hist.length-MAXH);
-  last=rec;store.set(HKEY,hist);render();draw();table();
+  if(!last||last.d.n!==d.n)last=rec;   // the logger PC may have delivered it first
+  store.set(HKEY,hist);render();draw();table();
  });
 }
+
+/* ---- logger PC ----------------------------------------------------------- */
+const fromRow=r=>({t:r.ts,d:r,retained:r.source==="retained"});
+async function api(p){const r=await fetch(SERVER+p,{signal:AbortSignal.timeout(20000)});if(!r.ok)throw new Error("server answered "+r.status);return r.json()}
+function showSrv(){$("dSrv").className="dot "+(srv?"ok":"bd");$("pSrv").textContent=srv?"online":"offline";
+ $("clear").style.display=srv?"none":"";   // it only clears this browser's copy
+ $("dlNote").textContent=srv?"Leave the dates empty to get everything. Opens in Excel.":"Server offline: downloads only what this browser has saved."}
+let loadNo=0;
+async function loadSrv(){
+ const no=++loadNo,span=+$("range").value;
+ const [s,rc,ch]=await Promise.all([api("/api/summary"),api("/api/recent"),api("/api/chart?from="+(span?Date.now()-span:0))]);
+ if(no!==loadNo)return;   // a newer load has started
+ srv={hist:ch.rows.map(fromRow),recent:rc.map(fromRow),total:s.count,first:s.first,step:ch.step};
+ const n=srv.recent[0];if(n&&(!last||n.d.n===last.d.n||n.t>=last.t))last=n;
+ showSrv();render();draw();table()}
+let es=null,fails=0;
+function connectSrv(){
+ es=new EventSource(SERVER+"/api/events");
+ const lost=()=>{if(!es)return;es.close();es=null;
+  if(++fails>1||!srv){srv=null;showSrv();draw();table()}   // ride out one short drop
+  setTimeout(connectSrv,fails>1?30000:3000)};
+ es.onopen=()=>loadSrv().then(()=>{fails=0},lost);
+ es.onerror=lost;
+ es.addEventListener("reading",e=>{if(!srv)return;const r=fromRow(JSON.parse(e.data));
+  if(srv.recent[0]&&srv.recent[0].d.id===r.d.id)return;
+  last=r;srv.total++;if(srv.first==null)srv.first=r.t;srv.recent.unshift(r);srv.recent.length=Math.min(srv.recent.length,200);
+  srv.hist.push(r);render();draw();table()})}
 
 /* ---- rendering ----------------------------------------------------------- */
 function render(){
@@ -191,8 +234,8 @@ function render(){
 }
 
 function table(){
- const rows=hist.slice(-200).reverse();
- $("count").textContent=hist.length+" packets stored";
+ const rows=srv?srv.recent:hist.slice(-200).reverse();
+ $("count").textContent=srv?srv.total.toLocaleString()+" packets on the server"+(srv.first?" since "+new Date(srv.first).toLocaleDateString():""):hist.length+" packets stored in this browser";
  $("rows").innerHTML=rows.map(r=>{const d=r.d;return "<tr><td>"+new Date(r.t).toLocaleString()+"</td><td>"+fmt(d.n,0)+
   "</td><td>"+fmt(d.SM,0)+"</td><td>"+fmt(d.DS,2)+"</td><td>"+fmt(d.T,2)+"</td><td>"+fmt(d.H,1)+"</td><td>"+fmt(d.P,1)+
   "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+")</small>":fmt(d.B,2))+"</td><td>"+fmt(d.W1,0)+"</td><td>"+fmt(d.W2,0)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
@@ -208,7 +251,7 @@ function draw(){
  const W=r.width,H=r.height,cs=getComputedStyle(document.documentElement),col=n=>cs.getPropertyValue(n).trim();
  g.clearRect(0,0,W,H);g.font="12px system-ui,sans-serif";pts=[];
  const m=METRICS.find(x=>x.k===metric),span=+$("range").value,now=Date.now();
- const data=hist.filter(h=>isNum(mv(h.d,metric))&&(!span||now-h.t<=span)).map(h=>({t:h.t,v:mv(h.d,metric),n:h.d.n}));
+ const step=srv?srv.step:1,data=(srv?srv.hist:hist).filter(h=>isNum(mv(h.d,metric))&&(!span||now-h.t<=span)).map(h=>({t:h.t,v:mv(h.d,metric),n:h.d.n}));
  if(!data.length){g.fillStyle=col("--mute");g.fillText("No "+m.label.toLowerCase()+" readings in this range yet",10,20);return}
  let lo=Math.min(...data.map(p=>p.v)),hi=Math.max(...data.map(p=>p.v));
  if(hi-lo<1e-9){lo-=1;hi+=1}const pad=(hi-lo)*.1;lo-=pad;hi+=pad;
@@ -223,7 +266,7 @@ function draw(){
  g.strokeStyle=col("--accent");g.lineWidth=2;g.beginPath();
  data.forEach((p,i)=>{const x=X(p.t),y=Y(p.v);
   // break the line across gaps longer than 5 minutes (node offline)
-  if(i&&p.t-data[i-1].t>300000)g.moveTo(x,y);else i?g.lineTo(x,y):g.moveTo(x,y);pts.push({x,y,p})});
+  if(i&&p.t-data[i-1].t>300000*step)g.moveTo(x,y);else i?g.lineTo(x,y):g.moveTo(x,y);pts.push({x,y,p})});
  g.stroke();
  if(data.length<80){g.fillStyle=col("--accent");pts.forEach(q=>{g.beginPath();g.arc(q.x,q.y,2.5,0,7);g.fill()})}
 }
@@ -235,10 +278,24 @@ $("ch").addEventListener("mousemove",e=>{if(!pts.length)return;const x=e.clientX
 $("ch").addEventListener("mouseleave",()=>$("tip").style.display="none");
 
 /* ---- controls ------------------------------------------------------------ */
-$("range").onchange=draw;addEventListener("resize",draw);
-$("csv").onclick=()=>{
+$("range").onchange=()=>{draw();if(srv)loadSrv().catch(()=>{})};addEventListener("resize",draw);
+$("csv").onclick=async()=>{
+ // Dates are whole days in the viewer's time zone; "To" includes that day
+ const f=$("dFrom").value,t=$("dTo").value;let lo=0,hi=8.64e15;
+ if(f&&t&&f>t){alert("The From date is after the To date.");return}
+ if(f)lo=new Date(f+"T00:00:00").getTime();
+ if(t){const x=new Date(t+"T00:00:00");x.setDate(x.getDate()+1);hi=x.getTime()-1}
+ if(srv){try{
+  const q="?from="+lo+"&to="+hi,r=await api("/api/chart"+q);
+  if(!r.rows.length){alert("There are no packets for those dates. The server has data from "+new Date(srv.first).toLocaleDateString()+" onwards.");return}
+  if(window.SasyaApp){const c=await fetch(SERVER+"/api/readings.csv"+q);if(!c.ok)throw new Error("server answered "+c.status);
+   SasyaApp.saveCsv("irrinova_"+new Date().toISOString().slice(0,10)+".csv",await c.text());return}
+  location.href=SERVER+"/api/readings.csv"+q;
+ }catch(e){alert("Download failed: "+e.message)}return}
+ const mine=hist.filter(h=>h.t>=lo&&h.t<=hi);
+ if(!mine.length){alert("The server is offline and this browser has no packets for those dates.");return}
  const cols=["n","SM","DS","T","H","P","B","Bp","W1","W2","rssi","snr"];
- const lines=["time,"+cols.join(",").replace(",B,Bp,",",B_volts,B_percent,")].concat(hist.map(h=>new Date(h.t).toISOString()+","+cols.map(c=>mv(h.d,c)??"").join(",")));
+ const lines=["time,"+cols.join(",").replace(",B,Bp,",",B_volts,B_percent,")].concat(mine.map(h=>new Date(h.t).toISOString()+","+cols.map(c=>mv(h.d,c)??"").join(",")));
  const name="sasya_"+new Date().toISOString().slice(0,10)+".csv";
  if(window.SasyaApp){SasyaApp.saveCsv(name,lines.join("\n"));return}   // Android app: share via the app
  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([lines.join("\n")],{type:"text/csv"}));
@@ -248,6 +305,6 @@ $("clear").onclick=()=>{if(confirm("Delete all stored history in this browser?")
 $("save").onclick=()=>{cfg={url:$("cUrl").value.trim(),topic:$("cTopic").value.trim().replace(/\/+$/,""),user:$("cUser").value,pass:$("cPass").value};
  store.set(CKEY,cfg);last=hist.length?hist[hist.length-1]:null;connect()};
 
-tabs();render();draw();table();connect();
+tabs();render();draw();table();connect();connectSrv();
 setInterval(render,10000);setInterval(draw,60000);
 </script></body></html>

@@ -11,4 +11,4 @@ Live dashboard for the Irrinova LoRa soil-monitoring field node. It runs entirel
 
 You can change the broker, topic and login under **Connection settings** at the bottom of the page.
 
-History is stored in the viewer's browser (localStorage). The page records data only while it is open; the broker keeps only the latest reading.
+History and CSV downloads come from the logger PC, which records every packet in SQLite and is reachable read-only through Tailscale Funnel (`SERVER` in `index.html`). When it cannot be reached, the page still shows live MQTT data, plus the packets this browser saved while the page was open.
