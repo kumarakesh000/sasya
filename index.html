@@ -178,7 +178,7 @@ function label(id){const m=/^field[-_]?(\d+)$/i.exec(id);return m?"Field "+m[1]:
 
 let hist=[];               // [{t:ms, d:{node,raw,n,SM,...}}] of all fields, oldest first
 const seen=new Map();      // node|raw -> times, to drop the copy that arrives by the second route
-const stored={};           // node -> last message kept by the broker (time unknown)
+const stored={};           // node -> last message kept by the broker (time unknown; "at" = when we got it)
 function add(recs){let n=0;
  for(const r of recs){if(!r||!isNum(r.t)||!r.d||typeof r.d!=="object")continue;
   const d=clean(r.d),k=d.node+"|"+(d.raw||d.n),ts=seen.get(k)||[];
@@ -187,7 +187,7 @@ function add(recs){let n=0;
  if(n){hist.sort((a,b)=>a.t-b.t);if(hist.length>MAXH)hist.splice(0,hist.length-MAXH);store.set(HKEY,hist)}
  return n}
 function latest(id){let h=null;for(let i=hist.length-1;i>=0;i--)if(hist[i].d.node===id){h=hist[i];break}
- const s=stored[id];return s&&!(seen.has(id+"|"+(s.raw||s.n)))?{t:null,d:s}:h}
+ const s=stored[id];return s&&!seen.has(id+"|"+(s.raw||s.n))&&!(h&&h.t>s.at)?{t:null,d:s}:h}
 function nodes(){const ids=new Set(hist.map(h=>h.d.node));for(const k in stored)ids.add(k);
  return[...ids].sort((a,b)=>(a==="unknown")-(b==="unknown")||a.localeCompare(b,undefined,{numeric:true}))}
 function current(){const n=nodes();return n.includes(sel)?sel:n[0]}
@@ -214,7 +214,7 @@ function connect(){
   if(topic.endsWith("/status")){gws.set(topic,text);render();return}
   let d;try{d=JSON.parse(text)}catch(e){return}
   if(!d||typeof d!=="object")return;
-  if(packet.retain){const c=clean(d);if(c.node!=="unknown")stored[c.node]=c;refresh();return}
+  if(packet.retain){const c=clean(d);if(c.node!=="unknown"){c.at=Date.now();stored[c.node]=c}refresh();return}
   delete stored[nodeOf(d)];
   add([{t:Date.now(),d}]);refresh();
  });
