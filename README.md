@@ -7,7 +7,7 @@ Live dashboard for the Irrinova LoRa soil-monitoring field nodes (Field 1, Field
 3. This page subscribes to the topics through the broker's secure WebSocket and shows the data.
 
 - **Broker:** `wss://broker.hivemq.com:8884/mqtt`
-- **Topics:** `sasya/field-node-4583/node/<field>/data` (retained JSON, one per field), `sasya/field-node-4583/gw/<gateway>/status` (`online` or `offline`) and `sasya/field-node-4583/data` (every field, recorded by the logger PC)
+- **Topics:** `sasya/field-node-4583/node/<field>/data` (retained JSON, one per field), `sasya/field-node-4583/gw/<gateway>/status` (`online` or `offline`), `sasya/field-node-4583/hist/<gateway>/<field>` (the readings the gateway has in memory, retained) and `sasya/field-node-4583/data` (every field, recorded by the logger PC)
 
 You can change the broker, topic and login under **Connection settings** at the bottom of the page.
 
