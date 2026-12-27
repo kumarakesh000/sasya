@@ -132,7 +132,7 @@ function ago(ms){const s=Math.max(0,Math.round(ms/1000));if(s<60)return s+" s ag
  if(s<86400)return Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min ago";return Math.floor(s/86400)+" d ago"}
 function fmt(v,d){return isNum(v)?v.toFixed(d):(v==null?"–":String(v))}
 function val(id,v,unit,d){const el=$(id);
- if(v==null){el.innerHTML="&ndash;";return}
+ if(v==null||v==="NA"){el.innerHTML="&ndash;";return}
  el.innerHTML=isNum(v)?v.toFixed(d)+"<small>"+unit+"</small>":'<span style="font-size:18px;color:var(--bad)">'+v+"</span>"}
 function tag(id,c,t){$(id).innerHTML=t?'<span class="tag '+c+'">'+t+"</span>":""}
 function smInfo(v){if(!isNum(v)){if(v==="OPEN")return["t-bd","Sensor dry or disconnected"];if(v==="SHORT")return["t-bd","Wires shorted"];
@@ -178,8 +178,8 @@ function render(){
  if(!last){$("seen").textContent="waiting for data on "+cfg.topic+"/data";return}
  const d=last.d,age=Date.now()-last.t;
  $("seen").textContent="Packet #"+d.n+" · "+(last.retained?"last stored message":ago(age));
- const live=!last.retained&&age<150000;
- $("dNode").className="dot "+(live?"ok":age<600000?"wn":"bd");
+ const live=!last.retained&&age<900000;
+ $("dNode").className="dot "+(live?"ok":age<1500000?"wn":"bd");
  $("pNode").textContent=live?"live":last.retained?"waiting for next":"silent "+ago(age).replace(" ago","");
  val("vSM",d.SM,"cb",0);const s=smInfo(d.SM);tag("tSM",s[0],s[1]);
  val("vDS",d.DS,"°C",2);val("vT",d.T,"°C",2);val("vH",d.H,"%",1);val("vP",d.P,"hPa",1);
@@ -222,8 +222,8 @@ function draw(){
   g.fillText(s,Math.min(Math.max(x-16,L),W-R-40),H-6)}
  g.strokeStyle=col("--accent");g.lineWidth=2;g.beginPath();
  data.forEach((p,i)=>{const x=X(p.t),y=Y(p.v);
-  // break the line across gaps longer than 5 minutes (node offline)
-  if(i&&p.t-data[i-1].t>300000)g.moveTo(x,y);else i?g.lineTo(x,y):g.moveTo(x,y);pts.push({x,y,p})});
+  // break the line across gaps longer than 25 minutes (node offline)
+  if(i&&p.t-data[i-1].t>1500000)g.moveTo(x,y);else i?g.lineTo(x,y):g.moveTo(x,y);pts.push({x,y,p})});
  g.stroke();
  if(data.length<80){g.fillStyle=col("--accent");pts.forEach(q=>{g.beginPath();g.arc(q.x,q.y,2.5,0,7);g.fill()})}
 }
