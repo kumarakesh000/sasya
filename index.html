@@ -104,7 +104,7 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 
 <div class="panel">
  <div class="row"><span class="k">Download data</span></div>
- <div class="row"><label for="dFrom">From</label><input type="date" id="dFrom"><label for="dTo">To</label><input type="date" id="dTo">
+ <div class="row"><label for="dField">Field</label><select id="dField"><option value="">All fields</option></select><label for="dFrom">From</label><input type="date" id="dFrom"><label for="dTo">To</label><input type="date" id="dTo">
   <button id="csv" class="on">Download CSV</button><button id="arch" style="display:none">Server archive</button><span class="sub" id="dlNote"></span></div>
 </div>
 
@@ -237,7 +237,7 @@ async function api(p){const r=await fetch(SERVER+p,{signal:AbortSignal.timeout(2
 function showSrv(){$("dSrv").className="dot "+(srv?"ok":"bd");$("pSrv").textContent=srv?"online":"offline";
  $("clear").style.display=srv?"none":"";   // it only clears this browser's copy
  $("arch").style.display=srv?"":"none";
- $("dlNote").textContent="CSV: the packets on this page, with field names."+(srv?" Server archive: every packet ever recorded, without field names.":"")}
+ $("dlNote").textContent="CSV: one field or all, from the packets on this page."+(srv?" Server archive: every packet ever recorded, all fields together, without field names.":"")}
 async function loadSrv(){
  const [s,rc]=await Promise.all([api("/api/summary"),api("/api/recent")]);
  srv={total:s.count,first:s.first};
@@ -266,6 +266,9 @@ function render(){
   return '<tr data-id="'+i+'" class="'+(i===cur?"on":"")+'"><td><span class="dot '+(isLive(l)?"ok":l.t==null?"":now-l.t<1500000?"wn":"bd")+'"></span>'+label(i)+
   "</td><td>"+(l.t==null?"stored":ago(now-l.t))+"</td><td>"+fmt(d.SM,0)+"</td><td>"+fmt(d.DS,2)+"</td><td>"+fmt(d.T,2)+"</td><td>"+fmt(d.H,1)+"</td><td>"+fmt(d.P,1)+
   "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+" V)</small>":fmt(d.B,2))+"</td><td>"+p(d.W1)+"</td><td>"+p(d.W2)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
+ const df=$("dField"),want=["",...ids];   // rebuilt only when a field appears, so an open list stays open
+ if([...df.options].map(o=>o.value).join()!==want.join()){const v=df.value;
+  df.replaceChildren(...want.map(i=>new Option(i?label(i):"All fields",i)));df.value=want.includes(v)?v:""}
  if(!cur){$("seen").textContent="waiting for the first packet";return}
  const last=latest(cur),d=last.d;
  $("title").textContent=label(cur);
@@ -341,11 +344,11 @@ $("arch").onclick=async()=>{const r=dates();if(!r||!srv)return;
   location.href=SERVER+"/api/readings.csv"+q;
  }catch(e){alert("Download failed: "+e.message)}};
 $("csv").onclick=()=>{const r=dates();if(!r)return;
- const mine=hist.filter(h=>h.t>=r[0]&&h.t<=r[1]);
- if(!mine.length){alert("This page has no packets for those dates."+(srv?" Try the server archive.":""));return}
+ const f=$("dField").value,mine=hist.filter(h=>h.t>=r[0]&&h.t<=r[1]&&(!f||h.d.node===f));
+ if(!mine.length){alert("This page has no packets for that choice."+(srv?" Try the server archive.":""));return}
  const cols=["n","SM","DS","T","H","P","B","Bp","W1","W2","rssi","snr"];
  const lines=["time,field,"+cols.join(",").replace(",B,Bp,",",B_volts,B_percent,")].concat(mine.map(h=>new Date(h.t).toISOString()+","+h.d.node+","+cols.map(c=>mv(h.d,c)??"").join(",")));
- const name="sasya_"+new Date().toISOString().slice(0,10)+".csv";
+ const name="sasya_"+(f||"all_fields")+"_"+new Date().toISOString().slice(0,10)+".csv";
  if(window.SasyaApp){SasyaApp.saveCsv(name,lines.join("\n"));return}   // Android app: share via the app
  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([lines.join("\n")],{type:"text/csv"}));
  a.download=name;a.click()};
