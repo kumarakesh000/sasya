@@ -105,7 +105,7 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 <div class="panel">
  <div class="row"><span class="k">Download data</span></div>
  <div class="row"><label for="dField">Field</label><select id="dField"><option value="">All fields</option></select><label for="dFrom">From</label><input type="date" id="dFrom"><label for="dTo">To</label><input type="date" id="dTo">
-  <button id="csv" class="on">Download CSV</button><button id="arch" style="display:none">Server archive</button><span class="sub" id="dlNote"></span></div>
+  <button id="csv" class="on">Download CSV</button><span class="sub" id="dlNote"></span></div>
 </div>
 
 <div class="panel">
@@ -136,7 +136,7 @@ let metric=store.get("sasya_metric","SM"), sel=store.get("sasya_node",null);
 if(metric==="B")metric="Bp";   // battery chart is now shown in %
 let client=null;
 const gws=new Map();      // gateway topic -> "online" / "offline"
-let srv=null;   // logger PC: {total,first}; null = not reachable
+let srv=null;   // logger PC: {total,devices}; null = not reachable
 
 const METRICS=[{k:"SM",label:"Soil tension",unit:"cb",d:0},{k:"DS",label:"Soil temp",unit:"°C",d:2},
  {k:"T",label:"Air temp",unit:"°C",d:2},{k:"H",label:"Humidity",unit:"%",d:1},{k:"P",label:"Pressure",unit:"hPa",d:1},
@@ -232,26 +232,31 @@ function addHistory(node,h){if(!/^[\w-]{1,16}$/.test(node)||!isNum(h.t)||h.t<1.7
   return{t:(h.t-r[0])*1000,d}})))refresh()}
 
 /* ---- logger PC ----------------------------------------------------------- */
-const fromRow=r=>({t:r.ts,d:r});
+/* The logger PC files every packet under its field ("device": field1, field2, ...) */
+const fromRow=r=>({t:r.ts,d:Object.assign({},r,{node:r.device})});
+const enc=encodeURIComponent;
 async function api(p){const r=await fetch(SERVER+p,{signal:AbortSignal.timeout(20000)});if(!r.ok)throw new Error("server answered "+r.status);return r.json()}
 function showSrv(){$("dSrv").className="dot "+(srv?"ok":"bd");$("pSrv").textContent=srv?"online":"offline";
  $("clear").style.display=srv?"none":"";   // it only clears this browser's copy
- $("arch").style.display=srv?"":"none";
- $("dlNote").textContent="CSV: one field or all, from the packets on this page."+(srv?" Server archive: every packet ever recorded, all fields together, without field names.":"")}
+ $("dlNote").textContent=srv?"Every reading the logger PC has recorded ("+srv.total.toLocaleString()+" so far). Leave the dates empty to get everything. Opens in Excel.":
+  "The logger PC is offline, so the CSV has only the packets on this page."}
 async function loadSrv(){
- const [s,rc]=await Promise.all([api("/api/summary"),api("/api/recent")]);
- srv={total:s.count,first:s.first};
- add(rc.filter(r=>r.source!=="retained").map(fromRow));showSrv();refresh()}
+ const dl=await api("/api/devices"),now=Date.now();
+ // Recent packets of the fields heard in the last 2 days; older devices are history, still in the CSV
+ const act=dl.devices.filter(d=>d.last&&now-d.last<2*86400000);
+ const rcs=await Promise.all(act.map(d=>api("/api/recent?device="+enc(d.id))));
+ srv={total:dl.devices.reduce((s,d)=>s+(d.count||0),0),devices:dl.devices};
+ rcs.forEach(rc=>add(rc.filter(r=>r.source!=="retained").map(fromRow)));showSrv();refresh()}
 let es=null,fails=0;
 function connectSrv(){
- es=new EventSource(SERVER+"/api/events");
+ es=new EventSource(SERVER+"/api/events?device=all");
  const lost=()=>{if(!es)return;es.close();es=null;
   if(++fails>1||!srv){srv=null;showSrv();table()}   // ride out one short drop
   setTimeout(connectSrv,fails>1?30000:3000)};
  es.onopen=()=>loadSrv().then(()=>{fails=0},lost);
  es.onerror=lost;
  es.addEventListener("reading",e=>{if(!srv)return;const r=fromRow(JSON.parse(e.data));
-  srv.total++;if(srv.first==null)srv.first=r.t;
+  srv.total++;showSrv();
   if(r.d.source!=="retained")add([r]);refresh()})}
 
 /* ---- rendering ----------------------------------------------------------- */
@@ -337,16 +342,21 @@ function dates(){const f=$("dFrom").value,t=$("dTo").value;let lo=0,hi=8.64e15;
  if(f)lo=new Date(f+"T00:00:00").getTime();
  if(t){const x=new Date(t+"T00:00:00");x.setDate(x.getDate()+1);hi=x.getTime()-1}
  return[lo,hi]}
-$("arch").onclick=async()=>{const r=dates();if(!r||!srv)return;
- try{const q="?from="+r[0]+"&to="+r[1],c=await api("/api/chart"+q);
-  if(!c.rows.length){alert("There are no packets for those dates. The server has data from "+new Date(srv.first).toLocaleDateString()+" onwards.");return}
-  if(window.SasyaApp){const c=await fetch(SERVER+"/api/readings.csv"+q);if(!c.ok)throw new Error("server answered "+c.status);
-   SasyaApp.saveCsv("irrinova_"+new Date().toISOString().slice(0,10)+".csv",await c.text());return}
-  location.href=SERVER+"/api/readings.csv"+q;
- }catch(e){alert("Download failed: "+e.message)}};
-$("csv").onclick=()=>{const r=dates();if(!r)return;
- const f=$("dField").value,mine=hist.filter(h=>h.t>=r[0]&&h.t<=r[1]&&(!f||h.d.node===f));
- if(!mine.length){alert("This page has no packets for that choice."+(srv?" Try the server archive.":""));return}
+$("csv").onclick=async()=>{const r=dates();if(!r)return;
+ const f=$("dField").value;
+ // From the logger PC: the full history, one field or all (with a "device" column)
+ if(srv){try{
+  const q="?from="+r[0]+"&to="+r[1],ids=f?[f]:srv.devices.map(d=>d.id);
+  const c=await Promise.all(ids.map(id=>api("/api/chart"+q+"&device="+enc(id))));
+  if(!c.some(x=>x.rows.length)){alert("The logger PC has no readings for that choice and those dates.");return}
+  const url=SERVER+"/api/readings.csv"+q+"&device="+enc(f||"all");
+  if(window.SasyaApp){const x=await fetch(url);if(!x.ok)throw new Error("server answered "+x.status);   // Android app: share via the app
+   SasyaApp.saveCsv("irrinova_"+(f||"all_fields")+"_"+new Date().toISOString().slice(0,10)+".csv",await x.text());return}
+  location.href=url;
+ }catch(e){alert("Download failed: "+e.message)}return}
+ // Logger PC offline: the packets this page has
+ const mine=hist.filter(h=>h.t>=r[0]&&h.t<=r[1]&&(!f||h.d.node===f));
+ if(!mine.length){alert("This page has no packets for that choice.");return}
  const cols=["n","SM","DS","T","H","P","B","Bp","W1","W2","rssi","snr"];
  const lines=["time,field,"+cols.join(",").replace(",B,Bp,",",B_volts,B_percent,")].concat(mine.map(h=>new Date(h.t).toISOString()+","+h.d.node+","+cols.map(c=>mv(h.d,c)??"").join(",")));
  const name="sasya_"+(f||"all_fields")+"_"+new Date().toISOString().slice(0,10)+".csv";
