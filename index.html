@@ -4,8 +4,9 @@
 <title>Irrinova Soil Monitor</title>
 <!-- Irrinova Soil Monitor dashboard: reads the MQTT topic published by the
      LoRa receiver (over GSM) and shows it live. Open this file in Chrome/Edge.
-     Connects to the broker over secure WebSocket; history is kept in this
-     browser (localStorage) so it survives page reloads.                      -->
+     History and downloads come from the logger PC (SERVER below), which records
+     every packet. If it cannot be reached, the page still shows live MQTT data
+     and the history this browser kept (localStorage).                        -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.10.1/mqtt.min.js"></script>
 <script>window.mqtt||document.write('<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"><\/script>')</script>
 <style>
@@ -48,6 +49,9 @@ th,td{text-align:right;padding:5px 8px;border-bottom:1px solid var(--line);white
 th:first-child,td:first-child{text-align:left}
 th{color:var(--mute);font-weight:600;font-size:12px}
 .tbl{max-height:320px;overflow:auto}
+#fields tr{cursor:pointer}#fields tr.on td{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+#fields td:first-child{font-weight:600}
+h2{font-size:17px;margin:18px 0 10px}
 details summary{cursor:pointer;color:var(--mute);font-size:13px}
 .cfg{display:grid;grid-template-columns:110px 1fr;gap:6px 10px;align-items:center;margin-top:10px;max-width:620px}
 .cfg input{width:100%}
@@ -57,12 +61,20 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 <header>
  <h1>Irrinova Soil Monitor</h1><span class="sub" id="seen">connecting&hellip;</span>
  <div class="pills">
+  <span class="pill"><span class="dot" id="dSrv"></span>Server <b id="pSrv">connecting</b></span>
   <span class="pill"><span class="dot" id="dBroker"></span>Broker <b id="pBroker">&ndash;</b></span>
   <span class="pill"><span class="dot" id="dRx"></span>Receiver <b id="pRx">&ndash;</b></span>
-  <span class="pill"><span class="dot" id="dNode"></span>Node <b id="pNode">&ndash;</b></span>
+  <span class="pill"><span class="dot" id="dNode"></span>Fields <b id="pNode">&ndash;</b></span>
  </div>
 </header>
 
+<div class="panel" style="margin:0">
+ <div class="row"><span class="k">All fields</span><div class="right"><span class="sub">Select a field to see its details</span></div></div>
+ <div class="tbl"><table><thead><tr><th>Field</th><th>Last heard</th><th>Soil cb</th><th>Soil &deg;C</th><th>Air &deg;C</th><th>RH %</th><th>hPa</th><th>Battery</th><th>Probe 1</th><th>Probe 2</th><th>RSSI</th></tr></thead>
+ <tbody id="fields"></tbody></table></div>
+</div>
+
+<h2 id="title">&ndash;</h2>
 <div class="grid">
  <div class="card"><div class="k">Soil tension</div><div class="v" id="vSM">&ndash;</div><div id="tSM"></div></div>
  <div class="card"><div class="k">Soil temp</div><div class="v" id="vDS">&ndash;</div></div>
@@ -84,10 +96,16 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 </div>
 
 <div class="panel">
- <div class="row"><span class="k">Recent packets</span>
-  <div class="right"><span class="sub" id="count"></span><button id="csv">Export CSV</button><button id="clear">Clear history</button></div></div>
- <div class="tbl"><table><thead><tr><th>Time</th><th>#</th><th>Soil cb</th><th>Soil &deg;C</th><th>Air &deg;C</th><th>RH %</th><th>hPa</th><th>Battery</th><th>W1</th><th>W2</th><th>RSSI</th></tr></thead>
+ <div class="row"><span class="k">Recent packets, all fields</span>
+  <div class="right"><span class="sub" id="count"></span><button id="clear">Clear history</button></div></div>
+ <div class="tbl"><table><thead><tr><th>Time</th><th>Field</th><th>#</th><th>Soil cb</th><th>Soil &deg;C</th><th>Air &deg;C</th><th>RH %</th><th>hPa</th><th>Battery</th><th>W1</th><th>W2</th><th>RSSI</th></tr></thead>
  <tbody id="rows"></tbody></table></div>
+</div>
+
+<div class="panel">
+ <div class="row"><span class="k">Download data</span></div>
+ <div class="row"><label for="dField">Field</label><select id="dField"><option value="">All fields</option></select><label for="dFrom">From</label><input type="date" id="dFrom"><label for="dTo">To</label><input type="date" id="dTo">
+  <button id="csv" class="on">Download CSV</button><button id="arch" style="display:none">Server archive</button><span class="sub" id="dlNote"></span></div>
 </div>
 
 <div class="panel">
@@ -106,16 +124,19 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 
 <script>
 const DEFAULTS={url:"wss://broker.hivemq.com:8884/mqtt",topic:"sasya/field-node-4583",user:"",pass:""};
-const HKEY="sasya_hist_v1",CKEY="sasya_cfg_v1",MAXH=20000;
+// Public read-only address of the logger PC (IrrinovaServer, through Tailscale Funnel)
+const SERVER="https://pinakin-controls.tail985890.ts.net";
+const HKEY="sasya_hist_v1",CKEY="sasya_cfg_v1",MAXH=8000;
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},
              set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 
 let cfg=Object.assign({},DEFAULTS,store.get(CKEY,{}));
-let hist=store.get(HKEY,[]);           // [{t:ms, d:{...}}]
-let last=hist.length?hist[hist.length-1]:null, metric=store.get("sasya_metric","SM");
+let metric=store.get("sasya_metric","SM"), sel=store.get("sasya_node",null);
 if(metric==="B")metric="Bp";   // battery chart is now shown in %
-let client=null, rxStatus="?";
+let client=null;
+const gws=new Map();      // gateway topic -> "online" / "offline"
+let srv=null;   // logger PC: {total,first}; null = not reachable
 
 const METRICS=[{k:"SM",label:"Soil tension",unit:"cb",d:0},{k:"DS",label:"Soil temp",unit:"°C",d:2},
  {k:"T",label:"Air temp",unit:"°C",d:2},{k:"H",label:"Humidity",unit:"%",d:1},{k:"P",label:"Pressure",unit:"hPa",d:1},
@@ -130,7 +151,7 @@ function battPct(v){if(!isNum(v))return null;if(v<=BCURVE[0][0])return 0;
 const mv=(d,k)=>k==="Bp"?battPct(d.B):d[k];
 function ago(ms){const s=Math.max(0,Math.round(ms/1000));if(s<60)return s+" s ago";if(s<3600)return Math.floor(s/60)+" min ago";
  if(s<86400)return Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min ago";return Math.floor(s/86400)+" d ago"}
-function fmt(v,d){return isNum(v)?v.toFixed(d):(v==null?"–":String(v))}
+function fmt(v,d){return isNum(v)?v.toFixed(d):(v==null||v==="NA"?"–":String(v))}
 function val(id,v,unit,d){const el=$(id);
  if(v==null||v==="NA"){el.innerHTML="&ndash;";return}
  el.innerHTML=isNum(v)?v.toFixed(d)+"<small>"+unit+"</small>":'<span style="font-size:18px;color:var(--bad)">'+v+"</span>"}
@@ -144,6 +165,37 @@ function batInfo(v){if(!isNum(v))return["",""];const p=battPct(v),s=v.toFixed(2)
 function water(id,v){$(id).innerHTML=v===1?'<span class="tag t-in" style="font-size:16px">Water</span>':
  v===0?'<span class="tag t-ok" style="font-size:16px">Dry</span>':"&ndash;"}
 
+/* ---- packets of every field ---------------------------------------------- */
+const KEEP=["n","SM","DS","T","H","P","B","W1","W2","rssi","snr","rx","miss"];
+/* Field ID: "node" from the gateway, else the "ID=field4" at the start of the raw packet */
+function nodeOf(d){if(typeof d.node==="string"&&/^[\w-]{1,16}$/.test(d.node))return d.node;
+ const m=/^ID=([\w-]{1,16})(?: |$)/.exec(typeof d.raw==="string"?d.raw:"");return m?m[1]:"unknown"}
+/* The broker is public: keep only known values that are numbers or short plain words */
+function clean(d){const o={node:nodeOf(d),raw:typeof d.raw==="string"?d.raw.slice(0,200):""};
+ for(const k of KEEP)if(isNum(d[k])||(typeof d[k]==="string"&&/^[A-Za-z][\w .>-]{0,15}$/.test(d[k])))o[k]=d[k];return o}
+/* "field4" -> "Field 4"; packets from before nodes had names -> "Unnamed node" */
+function label(id){const m=/^field[-_]?(\d+)$/i.exec(id);return m?"Field "+m[1]:id==="unknown"?"Unnamed node":"Node "+id}
+
+let hist=[];               // [{t:ms, d:{node,raw,n,SM,...}}] of all fields, oldest first
+const seen=new Map();      // packet key -> its records, to drop copies that arrive by another route
+/* Restarted nodes count from 0 again, so the readings are part of the key */
+const pkey=d=>[d.node,d.n,...["DS","T","H","B","rssi"].map(k=>isNum(d[k])?d[k]:"")].join("|");
+const stored={};           // node -> last message kept by the broker (time unknown; "at" = when we got it)
+function add(recs){let n=0;
+ for(const r of recs){if(!r||!isNum(r.t)||!r.d||typeof r.d!=="object")continue;
+  const d=clean(r.d),k=pkey(d),rs=seen.get(k)||[],old=rs.find(o=>Math.abs(o.t-r.t)<300000);
+  if(old){if(!old.d.raw&&d.raw){old.d=d;n++}continue}   // the full packet beats the bare history row
+  const rec={t:r.t,d};rs.push(rec);seen.set(k,rs);hist.push(rec);n++}
+ if(n){hist.sort((a,b)=>a.t-b.t);if(hist.length>MAXH)hist.splice(0,hist.length-MAXH);store.set(HKEY,hist)}
+ return n}
+function latest(id){let h=null;for(let i=hist.length-1;i>=0;i--)if(hist[i].d.node===id){h=hist[i];break}
+ const s=stored[id];return s&&!seen.has(pkey(s))&&!(h&&h.t>s.at)?{t:null,d:s}:h}
+function nodes(){const ids=new Set(hist.map(h=>h.d.node));for(const k in stored)ids.add(k);
+ return[...ids].sort((a,b)=>(a==="unknown")-(b==="unknown")||a.localeCompare(b,undefined,{numeric:true}))}
+function current(){const n=nodes();return n.includes(sel)?sel:n[0]}
+function refresh(){render();draw();table()}
+add(store.get(HKEY,[]).filter(r=>r&&!r.retained));   // a retained message was saved with the wrong time
+
 /* ---- MQTT ---------------------------------------------------------------- */
 function setBroker(state){const m={online:["ok","connected"],connecting:["wn","connecting"],offline:["bd","offline"],error:["bd","error"]}[state];
  $("dBroker").className="dot "+m[0];$("pBroker").textContent=m[1]}
@@ -153,7 +205,7 @@ function connect(){
  setBroker("connecting");
  client=mqtt.connect(cfg.url,{clientId:"sasya-pc-"+Math.random().toString(16).slice(2,10),
   username:cfg.user||undefined,password:cfg.pass||undefined,reconnectPeriod:5000,connectTimeout:15000,clean:true});
- client.on("connect",()=>{setBroker("online");if(!last)$("seen").textContent="connected, waiting for data";client.subscribe([cfg.topic+"/data",cfg.topic+"/status"],{qos:0})});
+ client.on("connect",()=>{setBroker("online");client.subscribe([cfg.topic+"/node/+/data",cfg.topic+"/hist/+/+",cfg.topic+"/gw/+/status"],{qos:0});render()});
  client.on("reconnect",()=>setBroker("connecting"));
  client.on("offline",()=>setBroker("offline"));
  client.on("error",e=>{setBroker("error");$("seen").textContent="Broker error: "+(e&&e.message||e)});
@@ -161,26 +213,66 @@ function connect(){
   "Cannot reach "+cfg.url+" – the network may block this port; try the other broker in Connection settings"});
  client.on("message",(topic,payload,packet)=>{
   const text=payload.toString();
-  if(topic.endsWith("/status")){rxStatus=text;render();return}
+  if(topic.endsWith("/status")){gws.set(topic,text);render();return}
   let d;try{d=JSON.parse(text)}catch(e){return}
-  // A retained message on (re)connect is the last packet we may already have
-  if(last&&last.d.n===d.n&&last.d.raw===d.raw){render();return}
-  const rec={t:Date.now(),d,retained:!!packet.retain};
-  hist.push(rec);if(hist.length>MAXH)hist.splice(0,hist.length-MAXH);
-  last=rec;store.set(HKEY,hist);render();draw();table();
+  if(!d||typeof d!=="object")return;
+  if(topic.startsWith(cfg.topic+"/hist/")){addHistory(topic.split("/").pop(),d);return}
+  // The gateway stamps packets with its clock, so a stored one has a real time too
+  if(isNum(d.t)&&d.t*1000<Date.now()+300000&&d.t>1.7e9){delete stored[nodeOf(d)];add([{t:d.t*1000,d}]);refresh();return}
+  if(packet.retain){const c=clean(d);if(c.node!=="unknown"){c.at=Date.now();stored[c.node]=c}refresh();return}
+  delete stored[nodeOf(d)];
+  add([{t:Date.now(),d}]);refresh();
  });
 }
 
+/* The gateway's own stored readings: {t:unix now, rows:[[age_s,n,DS,...],...]} */
+const HCOLS=["n","DS","T","H","P","B","SM","W1","W2","rssi","snr"];
+function addHistory(node,h){if(!/^[\w-]{1,16}$/.test(node)||!isNum(h.t)||h.t<1.7e9||h.t*1000>Date.now()+300000||!Array.isArray(h.rows))return;
+ if(add(h.rows.slice(-400).filter(r=>Array.isArray(r)&&isNum(r[0])&&r[0]>=0).map(r=>{const d={node};HCOLS.forEach((k,i)=>{if(r[i+1]!=null)d[k]=r[i+1]});
+  return{t:(h.t-r[0])*1000,d}})))refresh()}
+
+/* ---- logger PC ----------------------------------------------------------- */
+const fromRow=r=>({t:r.ts,d:r});
+async function api(p){const r=await fetch(SERVER+p,{signal:AbortSignal.timeout(20000)});if(!r.ok)throw new Error("server answered "+r.status);return r.json()}
+function showSrv(){$("dSrv").className="dot "+(srv?"ok":"bd");$("pSrv").textContent=srv?"online":"offline";
+ $("clear").style.display=srv?"none":"";   // it only clears this browser's copy
+ $("arch").style.display=srv?"":"none";
+ $("dlNote").textContent="CSV: one field or all, from the packets on this page."+(srv?" Server archive: every packet ever recorded, all fields together, without field names.":"")}
+async function loadSrv(){
+ const [s,rc]=await Promise.all([api("/api/summary"),api("/api/recent")]);
+ srv={total:s.count,first:s.first};
+ add(rc.filter(r=>r.source!=="retained").map(fromRow));showSrv();refresh()}
+let es=null,fails=0;
+function connectSrv(){
+ es=new EventSource(SERVER+"/api/events");
+ const lost=()=>{if(!es)return;es.close();es=null;
+  if(++fails>1||!srv){srv=null;showSrv();table()}   // ride out one short drop
+  setTimeout(connectSrv,fails>1?30000:3000)};
+ es.onopen=()=>loadSrv().then(()=>{fails=0},lost);
+ es.onerror=lost;
+ es.addEventListener("reading",e=>{if(!srv)return;const r=fromRow(JSON.parse(e.data));
+  srv.total++;if(srv.first==null)srv.first=r.t;
+  if(r.d.source!=="retained")add([r]);refresh()})}
+
 /* ---- rendering ----------------------------------------------------------- */
 function render(){
- $("dRx").className="dot "+(rxStatus==="online"?"ok":rxStatus==="offline"?"bd":"");
- $("pRx").textContent=rxStatus==="?"?"unknown":rxStatus;
- if(!last){$("seen").textContent="waiting for data on "+cfg.topic+"/data";return}
- const d=last.d,age=Date.now()-last.t;
- $("seen").textContent="Packet #"+d.n+" · "+(last.retained?"last stored message":ago(age));
- const live=!last.retained&&age<900000;
- $("dNode").className="dot "+(live?"ok":age<1500000?"wn":"bd");
- $("pNode").textContent=live?"live":last.retained?"waiting for next":"silent "+ago(age).replace(" ago","");
+ const st=[...gws.values()],rx=st.includes("online")?"online":st.length?"offline":"unknown";
+ $("dRx").className="dot "+(rx==="online"?"ok":rx==="offline"?"bd":"");$("pRx").textContent=rx;
+ const ids=nodes(),cur=current(),now=Date.now(),isLive=l=>l.t!=null&&now-l.t<900000;   // nodes send every 10 min
+ const named=ids.filter(i=>i!=="unknown"),live=named.filter(i=>isLive(latest(i))).length;
+ $("dNode").className="dot "+(live===named.length&&live?"ok":live?"wn":named.some(i=>latest(i).t!=null)?"bd":"");
+ $("pNode").textContent=!named.length?"\u2013":named.every(i=>latest(i).t==null)?named.length+" stored":live+" of "+named.length+" live";
+ $("fields").innerHTML=ids.map(i=>{const l=latest(i),d=l.d,p=v=>v===1?"Water":v===0?"Dry":"–";
+  return '<tr data-id="'+i+'" class="'+(i===cur?"on":"")+'"><td><span class="dot '+(isLive(l)?"ok":l.t==null?"":now-l.t<1500000?"wn":"bd")+'"></span>'+label(i)+
+  "</td><td>"+(l.t==null?"stored":ago(now-l.t))+"</td><td>"+fmt(d.SM,0)+"</td><td>"+fmt(d.DS,2)+"</td><td>"+fmt(d.T,2)+"</td><td>"+fmt(d.H,1)+"</td><td>"+fmt(d.P,1)+
+  "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+" V)</small>":fmt(d.B,2))+"</td><td>"+p(d.W1)+"</td><td>"+p(d.W2)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
+ const df=$("dField"),want=["",...ids];   // rebuilt only when a field appears, so an open list stays open
+ if([...df.options].map(o=>o.value).join()!==want.join()){const v=df.value;
+  df.replaceChildren(...want.map(i=>new Option(i?label(i):"All fields",i)));df.value=want.includes(v)?v:""}
+ if(!cur){$("seen").textContent="waiting for the first packet";return}
+ const last=latest(cur),d=last.d;
+ $("title").textContent=label(cur);
+ $("seen").textContent=label(cur)+" · packet #"+d.n+" · "+(last.t==null?"last stored message":ago(now-last.t))+(isNum(d.rx)&&isNum(d.miss)?" · "+d.rx+" received, "+d.miss+" missed":"");
  val("vSM",d.SM,"cb",0);const s=smInfo(d.SM);tag("tSM",s[0],s[1]);
  val("vDS",d.DS,"°C",2);val("vT",d.T,"°C",2);val("vH",d.H,"%",1);val("vP",d.P,"hPa",1);
  val("vB",isNum(d.B)?battPct(d.B):d.B,"%",0);const b=batInfo(d.B);tag("tB",b[0],b[1]);
@@ -192,8 +284,8 @@ function render(){
 
 function table(){
  const rows=hist.slice(-200).reverse();
- $("count").textContent=hist.length+" packets stored";
- $("rows").innerHTML=rows.map(r=>{const d=r.d;return "<tr><td>"+new Date(r.t).toLocaleString()+"</td><td>"+fmt(d.n,0)+
+ $("count").textContent=srv?srv.total.toLocaleString()+" packets on the server"+(srv.first?" since "+new Date(srv.first).toLocaleDateString():""):hist.length+" packets stored in this browser";
+ $("rows").innerHTML=rows.map(r=>{const d=r.d;return "<tr><td>"+new Date(r.t).toLocaleString()+"</td><td>"+label(d.node)+"</td><td>"+fmt(d.n,0)+
   "</td><td>"+fmt(d.SM,0)+"</td><td>"+fmt(d.DS,2)+"</td><td>"+fmt(d.T,2)+"</td><td>"+fmt(d.H,1)+"</td><td>"+fmt(d.P,1)+
   "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+")</small>":fmt(d.B,2))+"</td><td>"+fmt(d.W1,0)+"</td><td>"+fmt(d.W2,0)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
 }
@@ -208,7 +300,7 @@ function draw(){
  const W=r.width,H=r.height,cs=getComputedStyle(document.documentElement),col=n=>cs.getPropertyValue(n).trim();
  g.clearRect(0,0,W,H);g.font="12px system-ui,sans-serif";pts=[];
  const m=METRICS.find(x=>x.k===metric),span=+$("range").value,now=Date.now();
- const data=hist.filter(h=>isNum(mv(h.d,metric))&&(!span||now-h.t<=span)).map(h=>({t:h.t,v:mv(h.d,metric),n:h.d.n}));
+ const cur=current(),data=hist.filter(h=>h.d.node===cur&&isNum(mv(h.d,metric))&&(!span||now-h.t<=span)).map(h=>({t:h.t,v:mv(h.d,metric),n:h.d.n}));
  if(!data.length){g.fillStyle=col("--mute");g.fillText("No "+m.label.toLowerCase()+" readings in this range yet",10,20);return}
  let lo=Math.min(...data.map(p=>p.v)),hi=Math.max(...data.map(p=>p.v));
  if(hi-lo<1e-9){lo-=1;hi+=1}const pad=(hi-lo)*.1;lo-=pad;hi+=pad;
@@ -230,24 +322,41 @@ function draw(){
 $("ch").addEventListener("mousemove",e=>{if(!pts.length)return;const x=e.clientX-e.target.getBoundingClientRect().left;
  let b=pts[0];for(const q of pts)if(Math.abs(q.x-x)<Math.abs(b.x-x))b=q;
  const m=METRICS.find(z=>z.k===metric),tip=$("tip");
- tip.textContent="#"+b.p.n+"  "+b.p.v.toFixed(m.d)+" "+m.unit+"  "+new Date(b.p.t).toLocaleString();
+ tip.textContent=label(current())+"  #"+b.p.n+"  "+b.p.v.toFixed(m.d)+" "+m.unit+"  "+new Date(b.p.t).toLocaleString();
  tip.style.display="block";tip.style.left=Math.min(e.clientX+12,innerWidth-230)+"px";tip.style.top=(e.clientY-30)+"px"});
 $("ch").addEventListener("mouseleave",()=>$("tip").style.display="none");
 
 /* ---- controls ------------------------------------------------------------ */
-$("range").onchange=draw;addEventListener("resize",draw);
-$("csv").onclick=()=>{
+$("range").onchange=draw;
+$("fields").onclick=e=>{const tr=e.target.closest("tr");if(!tr)return;sel=tr.dataset.id;store.set("sasya_node",sel);render();draw()};
+addEventListener("resize",draw);
+/* Dates are whole days in the viewer's time zone; "To" includes that day */
+function dates(){const f=$("dFrom").value,t=$("dTo").value;let lo=0,hi=8.64e15;
+ if(f&&t&&f>t){alert("The From date is after the To date.");return null}
+ if(f)lo=new Date(f+"T00:00:00").getTime();
+ if(t){const x=new Date(t+"T00:00:00");x.setDate(x.getDate()+1);hi=x.getTime()-1}
+ return[lo,hi]}
+$("arch").onclick=async()=>{const r=dates();if(!r||!srv)return;
+ try{const q="?from="+r[0]+"&to="+r[1],c=await api("/api/chart"+q);
+  if(!c.rows.length){alert("There are no packets for those dates. The server has data from "+new Date(srv.first).toLocaleDateString()+" onwards.");return}
+  if(window.SasyaApp){const c=await fetch(SERVER+"/api/readings.csv"+q);if(!c.ok)throw new Error("server answered "+c.status);
+   SasyaApp.saveCsv("irrinova_"+new Date().toISOString().slice(0,10)+".csv",await c.text());return}
+  location.href=SERVER+"/api/readings.csv"+q;
+ }catch(e){alert("Download failed: "+e.message)}};
+$("csv").onclick=()=>{const r=dates();if(!r)return;
+ const f=$("dField").value,mine=hist.filter(h=>h.t>=r[0]&&h.t<=r[1]&&(!f||h.d.node===f));
+ if(!mine.length){alert("This page has no packets for that choice."+(srv?" Try the server archive.":""));return}
  const cols=["n","SM","DS","T","H","P","B","Bp","W1","W2","rssi","snr"];
- const lines=["time,"+cols.join(",").replace(",B,Bp,",",B_volts,B_percent,")].concat(hist.map(h=>new Date(h.t).toISOString()+","+cols.map(c=>mv(h.d,c)??"").join(",")));
- const name="sasya_"+new Date().toISOString().slice(0,10)+".csv";
+ const lines=["time,field,"+cols.join(",").replace(",B,Bp,",",B_volts,B_percent,")].concat(mine.map(h=>new Date(h.t).toISOString()+","+h.d.node+","+cols.map(c=>mv(h.d,c)??"").join(",")));
+ const name="sasya_"+(f||"all_fields")+"_"+new Date().toISOString().slice(0,10)+".csv";
  if(window.SasyaApp){SasyaApp.saveCsv(name,lines.join("\n"));return}   // Android app: share via the app
  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([lines.join("\n")],{type:"text/csv"}));
  a.download=name;a.click()};
-$("clear").onclick=()=>{if(confirm("Delete all stored history in this browser?")){hist=[];last=null;store.set(HKEY,hist);render();draw();table()}};
+$("clear").onclick=()=>{if(confirm("Delete all stored history in this browser?")){hist=[];seen.clear();store.set(HKEY,hist);refresh()}};
 ["Url","Topic","User","Pass"].forEach(k=>$("c"+k).value=cfg[k.toLowerCase()]);
 $("save").onclick=()=>{cfg={url:$("cUrl").value.trim(),topic:$("cTopic").value.trim().replace(/\/+$/,""),user:$("cUser").value,pass:$("cPass").value};
- store.set(CKEY,cfg);last=hist.length?hist[hist.length-1]:null;connect()};
+ store.set(CKEY,cfg);gws.clear();for(const k in stored)delete stored[k];connect()};
 
-tabs();render();draw();table();connect();
+tabs();refresh();connect();connectSrv();
 setInterval(render,10000);setInterval(draw,60000);
 </script></body></html>
