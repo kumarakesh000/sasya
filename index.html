@@ -96,7 +96,7 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 </div>
 
 <div class="panel">
- <div class="row"><span class="k">Recent packets, all fields</span>
+ <div class="row"><span class="k" id="rTitle">Recent packets</span>
   <div class="right"><span class="sub" id="count"></span><button id="clear">Clear history</button></div></div>
  <div class="tbl"><table><thead><tr><th>Time</th><th>Field</th><th>#</th><th>Soil cb</th><th>Soil &deg;C</th><th>Air &deg;C</th><th>RH %</th><th>hPa</th><th>Battery</th><th>W1</th><th>W2</th><th>RSSI</th></tr></thead>
  <tbody id="rows"></tbody></table></div>
@@ -283,8 +283,9 @@ function render(){
 }
 
 function table(){
- const rows=hist.slice(-200).reverse();
- $("count").textContent=srv?srv.total.toLocaleString()+" packets on the server"+(srv.first?" since "+new Date(srv.first).toLocaleDateString():""):hist.length+" packets stored in this browser";
+ const cur=current(),mine=hist.filter(h=>h.d.node===cur),rows=mine.slice(-200).reverse();
+ $("rTitle").textContent="Recent packets"+(cur?" – "+label(cur):"");
+ $("count").textContent=mine.length.toLocaleString()+" packets"+(rows.length<mine.length?", latest "+rows.length+" shown":"");
  $("rows").innerHTML=rows.map(r=>{const d=r.d;return "<tr><td>"+new Date(r.t).toLocaleString()+"</td><td>"+label(d.node)+"</td><td>"+fmt(d.n,0)+
   "</td><td>"+fmt(d.SM,0)+"</td><td>"+fmt(d.DS,2)+"</td><td>"+fmt(d.T,2)+"</td><td>"+fmt(d.H,1)+"</td><td>"+fmt(d.P,1)+
   "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+")</small>":fmt(d.B,2))+"</td><td>"+fmt(d.W1,0)+"</td><td>"+fmt(d.W2,0)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
@@ -328,7 +329,7 @@ $("ch").addEventListener("mouseleave",()=>$("tip").style.display="none");
 
 /* ---- controls ------------------------------------------------------------ */
 $("range").onchange=draw;
-$("fields").onclick=e=>{const tr=e.target.closest("tr");if(!tr)return;sel=tr.dataset.id;store.set("sasya_node",sel);render();draw()};
+$("fields").onclick=e=>{const tr=e.target.closest("tr");if(!tr)return;sel=tr.dataset.id;store.set("sasya_node",sel);refresh()};
 addEventListener("resize",draw);
 /* Dates are whole days in the viewer's time zone; "To" includes that day */
 function dates(){const f=$("dFrom").value,t=$("dTo").value;let lo=0,hi=8.64e15;
