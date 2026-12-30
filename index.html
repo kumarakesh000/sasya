@@ -49,6 +49,8 @@ th,td{text-align:right;padding:5px 8px;border-bottom:1px solid var(--line);white
 th:first-child,td:first-child{text-align:left}
 th{color:var(--mute);font-weight:600;font-size:12px}
 .tbl{max-height:320px;overflow:auto}
+/* Column names stay put while the rows scroll (a collapsed border would scroll away, so draw it as a shadow) */
+.tbl th{position:sticky;top:0;z-index:1;background:var(--card);border-bottom:0;box-shadow:inset 0 -1px 0 var(--line)}
 #fields tr{cursor:pointer}#fields tr.on td{background:color-mix(in srgb,var(--accent) 14%,transparent)}
 #fields td:first-child{font-weight:600}
 h2{font-size:17px;margin:18px 0 10px}
