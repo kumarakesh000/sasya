@@ -57,6 +57,7 @@ h2{font-size:17px;margin:18px 0 10px}
 details summary{cursor:pointer;color:var(--mute);font-size:13px}
 .cfg{display:grid;grid-template-columns:110px 1fr;gap:6px 10px;align-items:center;margin-top:10px;max-width:620px}
 .cfg input{width:100%}
+.lim{margin:0 0 6px}.lim input{width:90px}.lim b{min-width:64px}.lim .now{min-width:120px}
 #tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12px;padding:4px 8px;border-radius:6px;display:none;white-space:nowrap}
 </style></head><body><div class="wrap">
 
@@ -84,9 +85,15 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
  <div class="card"><div class="k">Humidity</div><div class="v" id="vH">&ndash;</div></div>
  <div class="card"><div class="k">Pressure</div><div class="v" id="vP">&ndash;</div></div>
  <div class="card"><div class="k">Battery</div><div class="v" id="vB">&ndash;</div><div id="tB"></div></div>
- <div class="card"><div class="k">Water probe 1</div><div class="v" id="vW1">&ndash;</div></div>
- <div class="card"><div class="k">Water probe 2</div><div class="v" id="vW2">&ndash;</div></div>
+ <div class="card"><div class="k">Water probe 1</div><div class="v" id="vW1">&ndash;</div><div id="tW1"></div></div>
+ <div class="card"><div class="k">Water probe 2</div><div class="v" id="vW2">&ndash;</div><div id="tW2"></div></div>
  <div class="card"><div class="k">LoRa signal</div><div class="v" id="vRssi">&ndash;</div><div class="n" id="nSig"></div></div>
+</div>
+
+<div class="panel">
+ <div class="row"><span class="k" id="lTitle">Water probe limits</span><div class="right"><span class="sub" id="lNote"></span></div></div>
+ <div id="limits"></div>
+ <div class="sub">Lower resistance means wetter. Between the two limits the probe shows Damp. The limits are saved in this browser or app only.</div>
 </div>
 
 <div class="panel">
@@ -100,7 +107,7 @@ details summary{cursor:pointer;color:var(--mute);font-size:13px}
 <div class="panel">
  <div class="row"><span class="k" id="rTitle">Recent packets</span>
   <div class="right"><span class="sub" id="count"></span><button id="clear">Clear history</button></div></div>
- <div class="tbl"><table><thead><tr><th>Time</th><th>Field</th><th>#</th><th>Soil cb</th><th>Soil &deg;C</th><th>Air &deg;C</th><th>RH %</th><th>hPa</th><th>Battery</th><th>W1</th><th>W2</th><th>RSSI</th></tr></thead>
+ <div class="tbl"><table><thead><tr><th>Time</th><th>Field</th><th>#</th><th>Soil cb</th><th>Soil &deg;C</th><th>Air &deg;C</th><th>RH %</th><th>hPa</th><th>Battery</th><th>Probe 1</th><th>Probe 2</th><th>RSSI</th></tr></thead>
  <tbody id="rows"></tbody></table></div>
 </div>
 
@@ -142,7 +149,7 @@ let srv=null;   // logger PC: {total,devices}; null = not reachable
 
 const METRICS=[{k:"SM",label:"Soil tension",unit:"cb",d:0},{k:"DS",label:"Soil temp",unit:"°C",d:2},
  {k:"T",label:"Air temp",unit:"°C",d:2},{k:"H",label:"Humidity",unit:"%",d:1},{k:"P",label:"Pressure",unit:"hPa",d:1},
- {k:"Bp",label:"Battery",unit:"%",d:0},{k:"rssi",label:"RSSI",unit:"dBm",d:0}];
+ {k:"Bp",label:"Battery",unit:"%",d:0},{k:"R1",label:"Probe 1",unit:"kΩ",d:1},{k:"R2",label:"Probe 2",unit:"kΩ",d:1},{k:"rssi",label:"RSSI",unit:"dBm",d:0}];
 
 const isNum=v=>typeof v==="number"&&isFinite(v);
 /* Battery %: single-cell Li-ion (3.0–4.2 V) resting-voltage curve, linear between points. */
@@ -150,7 +157,7 @@ const BCURVE=[[3.30,0],[3.50,3],[3.60,8],[3.65,15],[3.70,25],[3.75,35],[3.80,46]
 function battPct(v){if(!isNum(v))return null;if(v<=BCURVE[0][0])return 0;
  for(let i=1;i<BCURVE.length;i++){const[a,pa]=BCURVE[i-1],[b,pb]=BCURVE[i];if(v<=b)return Math.round(pa+(v-a)/(b-a)*(pb-pa))}return 100}
 /* Value of a metric in a record; Bp (battery %) is derived from B (volts). */
-const mv=(d,k)=>k==="Bp"?battPct(d.B):d[k];
+const mv=(d,k)=>k==="Bp"?battPct(d.B):k==="R1"?kohm(d.W1):k==="R2"?kohm(d.W2):d[k];
 function ago(ms){const s=Math.max(0,Math.round(ms/1000));if(s<60)return s+" s ago";if(s<3600)return Math.floor(s/60)+" min ago";
  if(s<86400)return Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min ago";return Math.floor(s/86400)+" d ago"}
 function fmt(v,d){return isNum(v)?v.toFixed(d):(v==null||v==="NA"?"–":String(v))}
@@ -164,8 +171,46 @@ function smInfo(v){if(!isNum(v)){if(v==="OPEN")return["t-bd","Sensor dry or disc
  if(v<=60)return["t-wn","Drying – irrigate soon"];return["t-bd","Dry – irrigate"]}
 function batInfo(v){if(!isNum(v))return["",""];const p=battPct(v),s=v.toFixed(2)+" V · ";
  if(p>=30)return["t-ok",s+"Good"];if(p>=10)return["t-wn",s+"Getting low"];return["t-bd",s+"Charge / replace"]}
-function water(id,v){$(id).innerHTML=v===1?'<span class="tag t-in" style="font-size:16px">Water</span>':
- v===0?'<span class="tag t-ok" style="font-size:16px">Dry</span>':"&ndash;"}
+/* ---- water probes ---------------------------------------------------------
+   W1/W2 is the measured resistance in ohms, "OPEN" (no current at all) or "SHORT".
+   Nodes with the older firmware send only 1 (water) or 0 (dry).
+   Wet and dry limits (kΩ) are per field and probe, kept in this browser. */
+const LKEY="sasya_probe_limits_v1",LDEF={wet:200,dry:200};
+let limits=store.get(LKEY,{});if(!limits||typeof limits!=="object")limits={};
+const okLim=l=>!!l&&isNum(l.wet)&&isNum(l.dry)&&l.wet>0&&l.dry>=l.wet;
+function limOf(node,i){const l=(limits[node]||{})[i];return okLim(l)?l:LDEF}
+function setLim(node,i,l){if(!okLim(l))return false;limits[node]=Object.assign({},limits[node],{[i]:l});store.set(LKEY,limits);return true}
+function kohm(v){return isNum(v)&&v>1?v/1000:null}
+function fmtR(k){return k>=1000?(k/1000).toFixed(k>=10000?0:1)+" MΩ":k.toFixed(k>=100?0:1)+" kΩ"}
+/* -> [tag colour, word] or null when there is no reading */
+function probe(node,i,v){if(v===1)return["t-in","Water"];if(v===0||v==="OPEN")return["t-ok","Dry"];if(v==="SHORT")return["t-bd","Shorted"];
+ const k=kohm(v);if(k==null)return null;const l=limOf(node,i);return k<l.wet?["t-in","Water"]:k>=l.dry?["t-ok","Dry"]:["t-wn","Damp"]}
+function probeR(v){const k=kohm(v);return k!=null?fmtR(k):v==="OPEN"?"open":""}
+function probeCell(node,i,v){const p=probe(node,i,v),r=probeR(v);return p?p[1]+(r?" <small>("+r+")</small>":""):"–"}
+function water(i,node,v){const p=probe(node,i,v),r=probeR(v);
+ $("vW"+i).innerHTML=!p?"&ndash;":r?r.replace(/ (.*)/,"<small>$1</small>"):'<span class="tag '+p[0]+'" style="font-size:16px">'+p[1]+"</span>";
+ tag("tW"+i,p&&r?p[0]:"",p&&r?p[1]:"")}
+const round3=x=>+x.toPrecision(3);
+/* The inputs are rebuilt only when the field or its limits change, so typing is not interrupted */
+let limFor=null;
+function showLimits(node,d){
+ if(limFor!==node){limFor=node;$("lTitle").textContent="Water probe limits – "+label(node);$("lNote").textContent="";
+  $("limits").innerHTML=[1,2].map(i=>{const l=limOf(node,i);return '<div class="row lim" data-i="'+i+'"><b>Probe '+i+'</b><span class="sub now" id="lNow'+i+'"></span>'+
+   '<label for="lWet'+i+'">Water below</label><input id="lWet'+i+'" type="number" min="0" step="any" value="'+l.wet+'"> kΩ'+
+   '<label for="lDry'+i+'">Dry from</label><input id="lDry'+i+'" type="number" min="0" step="any" value="'+l.dry+'"> kΩ'+
+   '<button data-a="save" class="on">Save</button><button data-a="dry">Set present reading as dry</button><button data-a="wet">Set present reading as wet</button></div>'}).join("")}
+ for(const i of[1,2]){const v=d["W"+i],k=kohm(v);
+  $("lNow"+i).textContent=k!=null?"now "+fmtR(k):v==="OPEN"?"now open":v==="SHORT"?"now shorted":v===0||v===1?"node sends no resistance yet":"no reading";
+  $("limits").querySelectorAll('[data-i="'+i+'"] [data-a="dry"],[data-i="'+i+'"] [data-a="wet"]').forEach(b=>b.disabled=k==null)}}
+$("limits").onclick=e=>{const b=e.target.closest("button");if(!b||!limFor)return;
+ const i=+b.closest("[data-i]").dataset.i,node=limFor,cur=limOf(node,i),k=kohm((latest(node)||{d:{}}).d["W"+i]);let l;
+ if(b.dataset.a==="save")l={wet:parseFloat($("lWet"+i).value),dry:parseFloat($("lDry"+i).value)};
+ else if(k==null)return;
+ // 20 % margin, so small changes around the present reading do not flip the result
+ else if(b.dataset.a==="dry"){const dry=round3(k*.8);l={wet:Math.min(cur.wet,dry),dry}}
+ else{const wet=round3(k*1.25);l={wet,dry:Math.max(cur.dry,wet)}}
+ if(!setLim(node,i,l)){$("lNote").textContent="Both limits must be above 0, and Dry must not be below Water.";return}
+ limFor=null;refresh();$("lNote").textContent="Probe "+i+" saved: water below "+fmtR(l.wet)+", dry from "+fmtR(l.dry)};
 
 /* ---- packets of every field ---------------------------------------------- */
 const KEEP=["n","SM","DS","T","H","P","B","W1","W2","rssi","snr","rx","miss"];
@@ -269,10 +314,10 @@ function render(){
  const named=ids.filter(i=>i!=="unknown"),live=named.filter(i=>isLive(latest(i))).length;
  $("dNode").className="dot "+(live===named.length&&live?"ok":live?"wn":named.some(i=>latest(i).t!=null)?"bd":"");
  $("pNode").textContent=!named.length?"\u2013":named.every(i=>latest(i).t==null)?named.length+" stored":live+" of "+named.length+" live";
- $("fields").innerHTML=ids.map(i=>{const l=latest(i),d=l.d,p=v=>v===1?"Water":v===0?"Dry":"–";
+ $("fields").innerHTML=ids.map(i=>{const l=latest(i),d=l.d;
   return '<tr data-id="'+i+'" class="'+(i===cur?"on":"")+'"><td><span class="dot '+(isLive(l)?"ok":l.t==null?"":now-l.t<1500000?"wn":"bd")+'"></span>'+label(i)+
   "</td><td>"+(l.t==null?"stored":ago(now-l.t))+"</td><td>"+fmt(d.SM,0)+"</td><td>"+fmt(d.DS,2)+"</td><td>"+fmt(d.T,2)+"</td><td>"+fmt(d.H,1)+"</td><td>"+fmt(d.P,1)+
-  "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+" V)</small>":fmt(d.B,2))+"</td><td>"+p(d.W1)+"</td><td>"+p(d.W2)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
+  "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+" V)</small>":fmt(d.B,2))+"</td><td>"+probeCell(i,1,d.W1)+"</td><td>"+probeCell(i,2,d.W2)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
  const df=$("dField"),want=["",...ids];   // rebuilt only when a field appears, so an open list stays open
  if([...df.options].map(o=>o.value).join()!==want.join()){const v=df.value;
   df.replaceChildren(...want.map(i=>new Option(i?label(i):"All fields",i)));df.value=want.includes(v)?v:""}
@@ -283,7 +328,7 @@ function render(){
  val("vSM",d.SM,"cb",0);const s=smInfo(d.SM);tag("tSM",s[0],s[1]);
  val("vDS",d.DS,"°C",2);val("vT",d.T,"°C",2);val("vH",d.H,"%",1);val("vP",d.P,"hPa",1);
  val("vB",isNum(d.B)?battPct(d.B):d.B,"%",0);const b=batInfo(d.B);tag("tB",b[0],b[1]);
- water("vW1",d.W1);water("vW2",d.W2);
+ water(1,cur,d.W1);water(2,cur,d.W2);showLimits(cur,d);
  $("vRssi").innerHTML=isNum(d.rssi)?Math.round(d.rssi)+"<small>dBm</small>":"&ndash;";
  $("nSig").textContent=isNum(d.snr)?"SNR "+d.snr+" dB":"";
  $("raw").textContent=d.raw||JSON.stringify(d);
@@ -295,7 +340,7 @@ function table(){
  $("count").textContent=mine.length.toLocaleString()+" packets"+(rows.length<mine.length?", latest "+rows.length+" shown":"");
  $("rows").innerHTML=rows.map(r=>{const d=r.d;return "<tr><td>"+new Date(r.t).toLocaleString()+"</td><td>"+label(d.node)+"</td><td>"+fmt(d.n,0)+
   "</td><td>"+fmt(d.SM,0)+"</td><td>"+fmt(d.DS,2)+"</td><td>"+fmt(d.T,2)+"</td><td>"+fmt(d.H,1)+"</td><td>"+fmt(d.P,1)+
-  "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+")</small>":fmt(d.B,2))+"</td><td>"+fmt(d.W1,0)+"</td><td>"+fmt(d.W2,0)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
+  "</td><td>"+(isNum(d.B)?battPct(d.B)+"% <small>("+d.B.toFixed(2)+")</small>":fmt(d.B,2))+"</td><td>"+probeCell(d.node,1,d.W1)+"</td><td>"+probeCell(d.node,2,d.W2)+"</td><td>"+fmt(d.rssi,0)+"</td></tr>"}).join("");
 }
 
 function tabs(){$("tabs").innerHTML=METRICS.map(m=>'<button data-k="'+m.k+'" class="'+(m.k===metric?"on":"")+'">'+m.label+"</button>").join("");
